@@ -18,6 +18,9 @@ class AuditRecord(BaseModel):
     timestamp: str = Field(..., description="ISO 8601 generation timestamp")
     schema_version: str = Field(default="1.0.0", description="Audit schema version")
     canonical_payload: Optional[str] = Field(default=None, description="Canonical JSON string of assessment payload")
+    organization_id: Optional[str] = Field(default=None, description="Associated banking organization ID")
+    sequence_number: Optional[int] = Field(default=None, description="Monotonically increasing sequence number within organization")
+    event_type: Optional[str] = Field(default=None, description="Event classification (e.g. ASSESSMENT_SEALED)")
 
 
 class AuditVerificationResult(BaseModel):
