@@ -20,7 +20,7 @@ config = context.config
 
 # Interpret config file for Python logging
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Dynamically set the database URL:
 # 1. DATABASE_URL environment variable has highest precedence

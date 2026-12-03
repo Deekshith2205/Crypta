@@ -280,7 +280,7 @@ export type EvidenceItem = {
   confidence?: string;
   description?: string;
   layer?: SecurityLayer;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 };
 
 export type EvidenceGap = {
@@ -308,11 +308,11 @@ export type BankingAsset = {
   tags: string[];
   layers?: Partial<Record<SecurityLayer, EvidenceItem[]>>;
   cryptography?: CryptoConfiguration;
-  key_management?: Record<string, any>;
-  authentication?: Record<string, any>;
+  key_management?: Record<string, unknown>;
+  authentication?: Record<string, unknown>;
   evidence_items?: EvidenceItem[];
   evidence_gaps?: EvidenceGap[];
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 };
 
 export type BankingSystemProfile = BankingAsset;
@@ -349,7 +349,7 @@ export type AuditFinding = {
   impact: string;
   recommendation: string;
   remediation_priority: RemediationPriority;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 };
 
 export type ZeroTrustPillar =
@@ -409,6 +409,9 @@ export type KeyChainAnalysis = {
   authentication_algorithm?: string;
   primary_migration_dependencies: string[];
   notes: string;
+  agility_score?: number;
+  agility_rating?: string;
+  agility_rationale?: string;
 };
 
 export type TechnicalRiskContext = {
@@ -458,6 +461,55 @@ export type BankingRiskAssessment = {
   created_at?: string;
 };
 
+export type UpgradeScoreBreakdown = {
+  governing_technical_risk: number;
+  technical_risk_factor: number;
+  criticality_score: number;
+  sensitivity_score: number;
+  lifetime_score: number;
+  exposure_score: number;
+  migration_effort_score: number;
+  business_exposure_factor: number;
+  migration_effort_factor: number;
+  composite_urgency_factor: number;
+};
+
+export type RankedUpgradeItem = {
+  rank: number;
+  system_id: string;
+  system_name: string;
+  system: string;
+  priority: MigrationPriority;
+  priority_score: number;
+  quantum_score: number;
+  classical_score: number;
+  score_breakdown: UpgradeScoreBreakdown;
+  criticality: string;
+  sensitivity: string;
+  data_lifetime: string;
+  lifetime: string;
+  exposure: string;
+  migration_impact: string;
+  top_findings: string[];
+  key_protection_chain: Record<string, string>;
+  crypto_agility: string;
+  evidence_gaps: string[];
+  recommended_migration: string;
+  recommended_upgrade: string;
+  migration_complexity: string;
+  estimated_migration_complexity: string;
+};
+
+export type RankedUpgradePlan = {
+  timestamp: string;
+  total_systems: number;
+  p0_count: number;
+  p1_count: number;
+  p2_count: number;
+  p3_count: number;
+  queue: RankedUpgradeItem[];
+};
+
 export type ScanResponse = {
   target: TargetInfo;
   scan_status: string;
@@ -481,6 +533,60 @@ export type ApiError = {
   error: string;
   detail: string;
   target_domain?: string;
+};
+
+
+export type NormalizedFinding = {
+  rule_id: string;
+  title: string;
+  value: string;
+  role: string;
+  source: string;
+  source_file?: string | null;
+  source_line?: number | null;
+  evidence_status: string;
+  severity: string;
+  risk: string;
+  message: string;
+  recommendation: string;
+  system_id?: string | null;
+  asset_id?: string | null;
+  layer?: string | null;
+  metadata: Record<string, unknown>;
+};
+
+export type ArtifactFindingsResponse = {
+  scan_status: 'SUCCESS';
+  files_scanned: number;
+  finding_count: number;
+  findings: NormalizedFinding[];
+};
+
+export type UploadedCertificateInfo = {
+  subject_cn: string | null;
+  subject_org: string | null;
+  subject_alt_names: string[];
+  issuer_cn: string | null;
+  issuer_org: string | null;
+  serial_number: string;
+  fingerprint_sha256: string;
+  not_valid_before: string;
+  not_valid_after: string;
+  days_remaining: number;
+  is_expired: boolean;
+  public_key_algorithm: string;
+  key_size_bits: number | null;
+  curve_name: string | null;
+  signature_algorithm: string;
+  signature_hash_algorithm: string | null;
+};
+
+export type UploadedCertificateResponse = {
+  scan_status: 'SUCCESS';
+  source: 'UPLOADED_CERTIFICATE';
+  source_file: string;
+  evidence_status: 'OBSERVED';
+  certificate: UploadedCertificateInfo;
 };
 
 // ==============================================================================
@@ -539,4 +645,301 @@ export type WhatIfMigrationResult = {
   comparison: WhatIfMigrationComparison;
   explanation: string;
   created_at: string;
+};
+
+// ==============================================================================
+// TASK 5: COMPREHENSIVE REPORT DOWNLOADS & AUDIT VERIFICATION
+// ==============================================================================
+
+export type AuditRecord = {
+  record_id: string;
+  assessment_id: string;
+  assessment_hash: string;
+  previous_hash: string;
+  current_hash: string;
+  timestamp: string;
+  signature?: string;
+  schema_version: string;
+  canonical_payload?: string | null;
+};
+
+export type AuditVerificationResult = {
+  valid: boolean;
+  status?: string;
+  record_id?: string | null;
+  error?: string | null;
+  records_checked: number;
+  details: Record<string, unknown>;
+};
+
+export type AuditLedgerResponse = {
+  total: number;
+  limit: number;
+  offset: number;
+  records: AuditRecord[];
+};
+
+export type AuditHeadResponse = {
+  record_id?: string | null;
+  current_hash: string;
+  timestamp?: string | null;
+  record_count: number;
+  chain_valid: boolean;
+  status: string;
+  checkpoint?: Record<string, unknown> | null;
+  external_anchor?: string;
+  external_checkpoint?: Record<string, unknown> | null;
+};
+
+export type CompleteAssessmentReport = {
+  metadata: Record<string, unknown>;
+  report_metadata: Record<string, unknown>;
+  executive_summary: Record<string, unknown>;
+  system: Record<string, unknown>;
+  system_metadata: Record<string, unknown>;
+  quantum_posture: Record<string, unknown>;
+  classical_posture: Record<string, unknown>;
+  priority: Record<string, unknown>;
+  priority_factors: Record<string, unknown>;
+  findings: unknown[];
+  key_protection_chain: Record<string, unknown>;
+  crypto_agility: Record<string, unknown>;
+  migration_impact: Record<string, unknown>;
+  ranked_upgrade_plan: RankedUpgradePlan;
+  cbom: Record<string, unknown>;
+  evidence_gaps: Record<string, unknown>[];
+  observability: Record<string, unknown>;
+  what_if?: Record<string, unknown> | null;
+  what_if_results?: Record<string, unknown> | null;
+  audit: AuditRecord;
+  audit_metadata: AuditRecord;
+  zero_trust?: Record<string, unknown> | null;
+  compliance_mappings?: Record<string, unknown> | null;
+  ai_advisory?: Record<string, unknown> | null;
+};
+
+// ==============================================================================
+// TASK 10: AI-POWERED QUANTUM READINESS INTELLIGENCE
+// ==============================================================================
+
+export type AIStatus = {
+  is_available: boolean;
+  provider: string;
+  model?: string | null;
+  message: string;
+};
+
+export type AIExplanationResult<T> = {
+  success: boolean;
+  is_available: boolean;
+  provider: string;
+  data?: T | null;
+  error?: string | null;
+  disclaimer: string;
+  evidence_hash?: string | null;
+};
+
+export type FindingExplanationRequest = {
+  rule_id: string;
+  title: string;
+  value: string;
+  role: string;
+  source: string;
+  evidence_status: string;
+  severity: string;
+  risk: string;
+  message?: string;
+  recommendation?: string;
+  system_id?: string;
+  asset_id?: string;
+};
+
+export type FindingExplanationResponse = {
+  rule_id: string;
+  meaning: string;
+  why_it_matters: string;
+  quantum_relevance: string;
+  crypto_component: string;
+  what_evidence_establishes: string;
+  what_evidence_does_not_establish: string;
+  banking_impact: string;
+  remediation: string;
+  migration_considerations: string;
+  standards_guidance: string;
+  advisory_disclaimer: string;
+  evidence_hash?: string | null;
+  evidence_status?: string | null;
+  generated_at?: string | null;
+  provenance_verified?: boolean | null;
+};
+
+export type BankingRiskExplanationRequest = {
+  system_id: string;
+  system_name: string;
+  priority_score: number;
+  priority_band: string;
+  quantum_risk_level?: string;
+  classical_risk_level?: string;
+  criticality?: string;
+  data_sensitivity?: string;
+  data_lifetime?: string;
+  exposure?: string;
+  migration_effort?: string;
+  top_findings?: string[];
+  weak_links?: string[];
+  evidence_gaps?: string[];
+};
+
+export type BankingRiskExplanationResponse = {
+  system_id: string;
+  system_name: string;
+  score_rationale: string;
+  contributing_factors: string[];
+  severity_weighting_explanation: string;
+  upgrade_queue_position_reason: string;
+  supporting_evidence: string[];
+  evidence_gaps_needed: string[];
+  advisory_disclaimer: string;
+  evidence_hash?: string | null;
+  evidence_status?: string | null;
+  generated_at?: string | null;
+  provenance_verified?: boolean | null;
+};
+
+export type MigrationAdvisoryRequest = {
+  system_id: string;
+  system_name: string;
+  baseline_priority_score: number;
+  baseline_priority_band: string;
+  target_replacement?: string;
+  simulated_changes?: Array<Record<string, unknown>>;
+  projected_priority_score?: number;
+  projected_priority_band?: string;
+  crypto_agility?: string;
+  migration_impact?: string;
+  dependencies?: string[];
+};
+
+export type MigrationAdvisoryResponse = {
+  system_id: string;
+  system_name: string;
+  migration_justification: string;
+  target_cryptographic_roles: string[];
+  pqc_direction: string;
+  operational_impact_assessment: string;
+  interoperability_and_testing: string;
+  suggested_migration_phases: string[];
+  pre_deployment_validation_steps: string[];
+  advisory_disclaimer: string;
+  evidence_hash?: string | null;
+  evidence_status?: string | null;
+  generated_at?: string | null;
+  provenance_verified?: boolean | null;
+};
+
+export type ReportExplanationRequest = {
+  system_id: string;
+};
+
+export type ReportExplanationResponse = {
+  system_id: string;
+  executive_summary: {
+    overall_situation: string;
+    primary_risks: string;
+    critical_assets: string;
+    high_level_actions: string;
+  };
+  technical_summary: {
+    cryptographic_findings: string;
+    evidence_distinctions: string;
+    algorithm_migration: string;
+    dependencies: string;
+    sequence: string;
+  };
+  management_recommendations: {
+    prioritization_rationale: string;
+    migration_planning: string;
+    governance_and_validation: string;
+  };
+  advisory_disclaimer: string;
+  evidence_hash?: string | null;
+  evidence_status?: string | null;
+  generated_at?: string | null;
+  provenance_verified?: boolean | null;
+};
+
+export type AIBudgetTelemetry = {
+  date: string;
+  daily_token_budget: number;
+  tokens_used_today: number;
+  tokens_remaining: number;
+  daily_cost_budget_usd: number;
+  cost_used_today_usd: number;
+  cost_remaining_usd: number;
+  is_budget_exceeded: boolean;
+  resets_at: string;
+  is_budget_exhausted?: boolean;
+  current_date?: string;
+  reset_at?: string;
+};
+
+// ==============================================================================
+// PHASE F: CYCLONEDX 1.7 CBOM (CRYPTOGRAPHIC BILL OF MATERIALS) TYPES
+// ==============================================================================
+
+export type CBOMProperty = {
+  name: string;
+  value: string;
+};
+
+export type CBOMAlgorithmProperties = {
+  primitive?: string;
+  parameterSetIdentifier?: string;
+  curve?: string;
+  executionEnvironment?: string;
+  implementationPlatform?: string;
+  certificationLevel?: string;
+  mode?: string;
+  padding?: string;
+  cryptoFunctions?: string[];
+  classicalSecurityLevel?: number;
+  nistQuantumSecurityLevel?: number;
+};
+
+export type CBOMCryptoProperties = {
+  assetType: 'algorithm' | 'certificate' | 'protocol' | 'related-crypto-material' | string;
+  algorithmProperties?: CBOMAlgorithmProperties;
+  certificateProperties?: Record<string, unknown>;
+  protocolProperties?: Record<string, unknown>;
+  relatedCryptoMaterialProperties?: Record<string, unknown>;
+  oid?: string;
+};
+
+export type CBOMComponent = {
+  type: string;
+  'bom-ref': string;
+  name: string;
+  description?: string;
+  cryptoProperties: CBOMCryptoProperties;
+  properties?: CBOMProperty[];
+};
+
+export type CBOMDependency = {
+  ref: string;
+  dependsOn: string[];
+};
+
+export type CBOMDocument = {
+  bomFormat: string;
+  specVersion: string;
+  serialNumber: string;
+  version: number;
+  metadata?: {
+    timestamp: string;
+    tools?: Array<{ vendor?: string; name?: string; version?: string }>;
+    component?: Record<string, unknown>;
+    properties?: CBOMProperty[];
+  };
+  components: CBOMComponent[];
+  dependencies?: CBOMDependency[];
 };

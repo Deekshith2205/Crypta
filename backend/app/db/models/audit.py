@@ -37,7 +37,7 @@ class AuditRecord(Base):
     __tablename__ = "audit_records"
     __table_args__ = (
         UniqueConstraint("organization_id", "sequence_number", name="uq_audit_org_sequence"),
-        UniqueConstraint("record_hash", name="uq_audit_record_hash"),
+        UniqueConstraint("organization_id", "record_hash", name="uq_audit_org_record_hash"),
         Index("ix_audit_record_seq", "sequence_number"),
     )
 
@@ -81,6 +81,30 @@ class AuditRecord(Base):
     record_hash: Mapped[str] = mapped_column(
         String(64),
         nullable=False,
+    )
+    signature: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        default="",
+    )
+    signature_algorithm: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="HMAC-SHA256",
+    )
+    schema_version: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="1.0.0",
+    )
+    assessment_ref: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        index=True,
+    )
+    record_timestamp: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

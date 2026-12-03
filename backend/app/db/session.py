@@ -40,6 +40,7 @@ def create_db_engine(
         # SQLite specific options
         connect_args = kwargs.pop("connect_args", {})
         connect_args["check_same_thread"] = False
+        connect_args.setdefault("timeout", 30.0)
         engine_kwargs["connect_args"] = connect_args
 
         # Use StaticPool for in-memory SQLite to maintain state across connections in tests

@@ -1,23 +1,59 @@
 """FastAPI API routes for QuantumShield.
 Hardened with SSRF defense, rate limiting, bounded concurrency, and safe error disclosure.
 """
-
+import tempfile
+from pathlib import Path
 import asyncio
 from typing import Dict, List, Any, Optional
 import logging
 from datetime import datetime, timezone
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Request, status, Query
 from fastapi.responses import JSONResponse
 
-from app.schemas.scan import ScanRequest, ScanResponse, ErrorResponse
+from app.schemas.scan import (
+    ScanRequest,
+    ScanResponse,
+    ErrorResponse,
+    ConfigScanRequest,
+    CodeScanRequest,
+    CertificateScanRequest,
+)
 from app.schemas.audit import AuditRequest, AuditResponse
 from app.models.simulation import WhatIfMigrationRequest, WhatIfMigrationResult
 from app.services.assessment_service import AssessmentService
 from app.services.audit_service import AuditService
 from app.scanners.domain_validator import DomainValidationError
-from app.security.network import UnsafeTargetError, DnsResolutionError
-from app.security.rate_limiter import DEFAULT_RATE_LIMITER, SCAN_SEMAPHORE, MAX_CONCURRENT_SCANS
+from app.security.network import (
+    UnsafeTargetError,
+    DnsResolutionError,
+    validate_scan_port,
+    DisallowedPortError,
+    InvalidPortError,
+)
+from app.security.rate_limiter import (
+    DEFAULT_RATE_LIMITER,
+    UPLOAD_SCAN_RATE_LIMITER,
+    AI_RATE_LIMITER,
+    SCAN_SEMAPHORE,
+    MAX_CONCURRENT_SCANS,
+    get_client_ip,
+)
 from app.scanners.tls_scanner import TlsScanError, TlsTimeoutError, TlsConnectionError
+from app.ai.service import DEFAULT_AI_SERVICE
+from app.ai.budget import AI_BUDGET_TRACKER
+from app.ai.schemas import (
+    AIStatusResponse,
+    AIExplanationResult,
+    FindingExplanationRequest,
+    FindingExplanationResponse,
+    BankingRiskExplanationRequest,
+    BankingRiskExplanationResponse,
+    MigrationAdvisoryRequest,
+    MigrationAdvisoryResponse,
+    ReportExplanationRequest,
+    ReportExplanationResponse,
+)
+from app.services.audit_chain_service import DEFAULT_AUDIT_CHAIN_SERVICE, GENESIS_PREVIOUS_HASH
 
 logger = logging.getLogger("quantumshield.api")
 router = APIRouter()
@@ -55,7 +91,6 @@ async def run_scan(request: ScanRequest, http_request: Request):
     for the provided domain.
     """
     domain = request.domain.strip() if request.domain else ""
-    port = request.port or 443
 
     # Fast validation for empty domain before consuming concurrency or rate limiter
     if not domain:
@@ -68,14 +103,30 @@ async def run_scan(request: ScanRequest, http_request: Request):
             },
         )
 
-    # Extract client IP for rate limiting
-    forwarded = http_request.headers.get("x-forwarded-for")
-    if forwarded:
-        client_ip = forwarded.split(",")[0].strip()
-    elif http_request.client:
-        client_ip = http_request.client.host
-    else:
-        client_ip = "127.0.0.1"
+    # Validate port before consuming rate limits or concurrency
+    try:
+        port = validate_scan_port(request.port if request.port is not None else 443)
+    except InvalidPortError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "INVALID_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
+    except DisallowedPortError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "DISALLOWED_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
+
+    # Extract client IP safely (respecting explicit trusted proxy configuration)
+    client_ip = get_client_ip(http_request)
 
     # Enforce in-memory sliding window rate limit (10 scans / min / IP)
     allowed, retry_after = DEFAULT_RATE_LIMITER.is_allowed(client_ip)
@@ -115,6 +166,28 @@ async def run_scan(request: ScanRequest, http_request: Request):
             None, assessment_service.assess_domain, domain, port, probe_pqc, asset_id
         )
         return result
+
+    except InvalidPortError as e:
+        logger.warning(f"Invalid port for target '{domain}': {str(e)}")
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "INVALID_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
+
+    except DisallowedPortError as e:
+        logger.warning(f"Disallowed port for target '{domain}': {str(e)}")
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "DISALLOWED_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
 
     except UnsafeTargetError as e:
         logger.warning(f"SSRF prevention triggered for target '{domain}': {str(e)}")
@@ -215,7 +288,6 @@ async def run_audit(request: AuditRequest, http_request: Request):
     Zero Trust Verification -> Multidimensional Risk Separation.
     """
     domain = request.domain.strip() if request.domain else ""
-    port = request.port or 443
 
     if not domain:
         return JSONResponse(
@@ -227,14 +299,30 @@ async def run_audit(request: AuditRequest, http_request: Request):
             },
         )
 
-    # Extract client IP for rate limiting
-    forwarded = http_request.headers.get("x-forwarded-for")
-    if forwarded:
-        client_ip = forwarded.split(",")[0].strip()
-    elif http_request.client:
-        client_ip = http_request.client.host
-    else:
-        client_ip = "127.0.0.1"
+    # Validate port before consuming rate limits or concurrency
+    try:
+        port = validate_scan_port(request.port if request.port is not None else 443)
+    except InvalidPortError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "INVALID_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
+    except DisallowedPortError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "DISALLOWED_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
+
+    # Extract client IP safely (respecting explicit trusted proxy configuration)
+    client_ip = get_client_ip(http_request)
 
     # Enforce sliding window rate limit
     allowed, retry_after = DEFAULT_RATE_LIMITER.is_allowed(client_ip)
@@ -271,6 +359,28 @@ async def run_audit(request: AuditRequest, http_request: Request):
             None, audit_service.audit_target, domain, port, request
         )
         return result
+
+    except InvalidPortError as e:
+        logger.warning(f"Invalid port during audit for '{domain}': {str(e)}")
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "INVALID_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
+
+    except DisallowedPortError as e:
+        logger.warning(f"Disallowed port during audit for '{domain}': {str(e)}")
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": "DISALLOWED_PORT",
+                "detail": str(e),
+                "target_domain": domain,
+            },
+        )
 
     except UnsafeTargetError as e:
         logger.warning(f"SSRF prevention triggered during audit for '{domain}': {str(e)}")
@@ -437,7 +547,7 @@ def simulate_post_quantum_migration(request: WhatIfMigrationRequest):
         logger.exception("Unexpected error during migration simulation")
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"error": "SIMULATION_INTERNAL_ERROR", "detail": str(e)},
+            content={"error": "SIMULATION_INTERNAL_ERROR", "detail": "An internal error occurred during migration simulation. Please try again."},
         )
 
 
@@ -470,36 +580,87 @@ def get_system_cbom(system_id: str):
 
 
 @router.get("/banking/systems/{system_id}/report/json", tags=["Reports & Auditability"])
-def get_system_json_report(system_id: str):
+async def get_system_json_report(system_id: str, http_request: Request, include_ai: bool = False):
     """
     Returns a comprehensive, machine-readable post-quantum assessment report
     sealed with a cryptographic audit hash chain record.
+    Optionally enriches with AI report explanation when include_ai=True and provider is configured.
     """
     from app.services.report_service import build_complete_json_report
     from app.models.profiles import get_synthetic_profile_by_id
+
+    if include_ai:
+        client_ip = get_client_ip(http_request)
+        allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "error": "RATE_LIMIT_EXCEEDED",
+                    "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+                },
+            )
+
     if not get_synthetic_profile_by_id(system_id):
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
             content={"error": "PROFILE_NOT_FOUND", "detail": f"Banking system '{system_id}' not found."},
         )
     report = build_complete_json_report(system_id)
+    if include_ai and DEFAULT_AI_SERVICE.provider.is_configured():
+        try:
+            ai_res = await DEFAULT_AI_SERVICE.explain_report(
+                ReportExplanationRequest(system_id=system_id),
+                report_context=report.model_dump(),
+            )
+            if ai_res.success and ai_res.data:
+                report.ai_advisory = ai_res.data.model_dump()
+        except Exception:
+            logger.warning("Failed to attach AI advisory to JSON report for %s", system_id, exc_info=True)
     return report.model_dump()
 
 
 @router.get("/banking/systems/{system_id}/report/pdf", tags=["Reports & Auditability"])
-def get_system_pdf_report(system_id: str):
+async def get_system_pdf_report(system_id: str, http_request: Request, include_ai: bool = False):
     """
     Generates and returns an executive-grade, professional PDF audit report.
+    Optionally enriches with AI report explanation when include_ai=True and provider is configured.
     """
-    from app.services.report_service import generate_pdf_report
+    from app.services.report_service import generate_pdf_report, build_complete_json_report
     from app.models.profiles import get_synthetic_profile_by_id
     from fastapi import Response
+
+    if include_ai:
+        client_ip = get_client_ip(http_request)
+        allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "error": "RATE_LIMIT_EXCEEDED",
+                    "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+                },
+            )
+
     if not get_synthetic_profile_by_id(system_id):
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
             content={"error": "PROFILE_NOT_FOUND", "detail": f"Banking system '{system_id}' not found."},
         )
-    pdf_bytes = generate_pdf_report(system_id)
+    report = build_complete_json_report(system_id)
+    if include_ai and DEFAULT_AI_SERVICE.provider.is_configured():
+        try:
+            ai_res = await DEFAULT_AI_SERVICE.explain_report(
+                ReportExplanationRequest(system_id=system_id),
+                report_context=report.model_dump(),
+            )
+            if ai_res.success and ai_res.data:
+                report.ai_advisory = ai_res.data.model_dump()
+        except Exception:
+            logger.warning("Failed to attach AI advisory to PDF report for %s", system_id, exc_info=True)
+    pdf_bytes = generate_pdf_report(system_id, report=report)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -537,7 +698,6 @@ def verify_audit_chain_endpoint(records_data: List[Dict[str, Any]]):
     Detects broken chains, altered sequence history, or corrupted records.
     """
     from app.models.audit_chain import AuditRecord
-    from app.services.audit_chain_service import DEFAULT_AUDIT_CHAIN_SERVICE
     try:
         records = [AuditRecord(**r) for r in records_data]
         result = DEFAULT_AUDIT_CHAIN_SERVICE.verify_audit_chain(records)
@@ -547,3 +707,747 @@ def verify_audit_chain_endpoint(records_data: List[Dict[str, Any]]):
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={"error": "INVALID_CHAIN_RECORDS", "detail": str(e)},
         )
+
+
+@router.get("/audit/ledger", tags=["Reports & Auditability"])
+def get_audit_ledger_endpoint(
+    limit: int = Query(default=50, ge=1, le=500, description="Page limit (1 to 500)"),
+    offset: int = Query(default=0, ge=0, description="Record offset"),
+    system_id: Optional[str] = Query(default=None, description="Optional system ID filter"),
+):
+    """
+    Returns paginated audit record metadata in stable order.
+    Read-only GET operation that never mutates ledger state or leaks secrets.
+    """
+    try:
+        svc = DEFAULT_AUDIT_CHAIN_SERVICE
+        storage = svc._storage
+        if storage is not None:
+            total = storage.get_record_count(assessment_id=system_id)
+            records = storage.get_records(limit=limit, offset=offset, assessment_id=system_id)
+        else:
+            in_mem = [r for r in svc._in_memory_fallback if (system_id is None or r.assessment_id == system_id)]
+            total = len(in_mem)
+            records = in_mem[offset:offset + limit]
+
+        # Return metadata safely, ensuring no internal paths or sensitive attributes leak
+        serialized_records = [
+            {
+                "record_id": r.record_id,
+                "assessment_id": r.assessment_id,
+                "assessment_hash": r.assessment_hash,
+                "previous_hash": r.previous_hash,
+                "current_hash": r.current_hash,
+                "timestamp": r.timestamp,
+                "signature": r.signature,
+                "schema_version": r.schema_version,
+            }
+            for r in records
+        ]
+
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "records": serialized_records,
+        }
+    except Exception as e:
+        logger.error(f"Error querying audit ledger: {str(e)}", exc_info=True)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": "AUDIT_LEDGER_ERROR",
+                "detail": "An internal error occurred while querying the audit ledger.",
+            },
+        )
+
+
+@router.get("/audit/head", tags=["Reports & Auditability"])
+def get_audit_head_endpoint():
+    """
+    Returns the current audit ledger head metadata and cryptographic verification status.
+    Read-only GET operation.
+    """
+    try:
+        svc = DEFAULT_AUDIT_CHAIN_SERVICE
+        storage = svc._storage
+
+        if storage is not None:
+            total = storage.get_record_count()
+            if total == 0:
+                return {
+                    "record_id": None,
+                    "current_hash": GENESIS_PREVIOUS_HASH,
+                    "timestamp": None,
+                    "record_count": 0,
+                    "chain_valid": True,
+                    "status": "EMPTY",
+                    "checkpoint": None,
+                    "external_anchor": "UNCONFIGURED",
+                    "external_checkpoint": None,
+                }
+            latest_records = storage.get_records(limit=1, offset=total - 1)
+            latest = latest_records[0] if latest_records else None
+            checkpoint = storage.get_latest_checkpoint() if hasattr(storage, "get_latest_checkpoint") else None
+        else:
+            total = len(svc._in_memory_fallback)
+            if total == 0:
+                return {
+                    "record_id": None,
+                    "current_hash": GENESIS_PREVIOUS_HASH,
+                    "timestamp": None,
+                    "record_count": 0,
+                    "chain_valid": True,
+                    "status": "EMPTY",
+                    "checkpoint": None,
+                    "external_anchor": "UNCONFIGURED",
+                    "external_checkpoint": None,
+                }
+            latest = svc._in_memory_fallback[-1]
+            checkpoint = None
+
+        if latest is None:
+            return {
+                "record_id": None,
+                "current_hash": GENESIS_PREVIOUS_HASH,
+                "timestamp": None,
+                "record_count": 0,
+                "chain_valid": True,
+                "status": "EMPTY",
+                "checkpoint": None,
+                "external_anchor": "UNCONFIGURED",
+                "external_checkpoint": None,
+            }
+
+        verify_res = svc.verify_ledger()
+
+        return {
+            "record_id": latest.record_id,
+            "current_hash": latest.current_hash,
+            "timestamp": latest.timestamp,
+            "record_count": total,
+            "chain_valid": verify_res.valid,
+            "status": verify_res.status,
+            "checkpoint": checkpoint,
+            "external_anchor": verify_res.details.get("external_anchor", "UNCONFIGURED"),
+            "external_checkpoint": verify_res.details.get("external_checkpoint"),
+        }
+    except Exception as e:
+        logger.error(f"Error querying audit head: {str(e)}", exc_info=True)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": "AUDIT_HEAD_ERROR",
+                "detail": "An internal error occurred while retrieving the audit ledger head.",
+            },
+        )
+
+
+
+@router.post("/scan/config", tags=["Configuration Scanning"])
+def scan_uploaded_config(payload: ConfigScanRequest, http_request: Request):
+    """
+    Safely scans uploaded configuration files without executing them.
+    Files are stored temporarily and removed after scanning.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = UPLOAD_SCAN_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (upload scan). Please try again in {retry_after} seconds.",
+            },
+        )
+    from app.scanners.config_scanner import BankingConfigScanner
+    from app.services.finding_normalizer import normalize_config_finding
+    from app.scanners.crypto_misuse.evidence import is_binary_content
+
+    MAX_FILE_BYTES = 1_048_576
+    MAX_TOTAL_BYTES = 5 * 1_048_576
+
+    try:
+        total_bytes = 0
+        seen_names = set()
+        validated_files = []
+
+        with tempfile.TemporaryDirectory(prefix="quantumshield-config-") as temp_dir:
+            root = Path(temp_dir).resolve()
+            scanner = BankingConfigScanner(root_dir=root)
+
+            supported_extensions = scanner.parser.SUPPORTED_EXTENSIONS
+
+            for uploaded_file in payload.files:
+                name = uploaded_file.name
+
+                # Reject path traversal and unsafe filenames.
+                if (
+                    name in ("", ".", "..")
+                    or "/" in name
+                    or "\\" in name
+                    or "\x00" in name
+                    or Path(name).name != name
+                ):
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "INVALID_FILENAME",
+                            "detail": "A filename is invalid.",
+                        },
+                    )
+
+                # Reject duplicate filenames, ignoring case.
+                normalized_name = name.casefold()
+                if normalized_name in seen_names:
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "DUPLICATE_FILENAME",
+                            "detail": "Duplicate filenames are not allowed.",
+                        },
+                    )
+                seen_names.add(normalized_name)
+
+                # Accept only formats supported by the existing parser.
+                extension = Path(name).suffix.lower()
+                if (
+                    not name.lower().startswith(".env")
+                    and extension not in supported_extensions
+                ):
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "UNSUPPORTED_FILE_TYPE",
+                            "detail": "One or more files have unsupported extensions.",
+                        },
+                    )
+
+                # Encode content before checking whether it is binary.
+                try:
+                    content_bytes = uploaded_file.content.encode("utf-8")
+                except UnicodeEncodeError:
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "INVALID_FILE_ENCODING",
+                            "detail": "Files must contain valid UTF-8 text.",
+                        },
+                    )
+
+                # Reject binary-like content before writing it to disk.
+                if is_binary_content(content_bytes):
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "INVALID_FILE_CONTENT",
+                            "detail": "Binary or null-byte content is not accepted.",
+                        },
+                    )
+
+                file_size = len(content_bytes)
+
+                if file_size > MAX_FILE_BYTES:
+                    return JSONResponse(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        content={
+                            "error": "FILE_TOO_LARGE",
+                            "detail": "Each configuration file must be at most 1 MiB.",
+                        },
+                    )
+
+                total_bytes += file_size
+                if total_bytes > MAX_TOTAL_BYTES:
+                    return JSONResponse(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        content={
+                            "error": "UPLOAD_TOO_LARGE",
+                            "detail": "The combined upload must be at most 5 MiB.",
+                        },
+                    )
+
+                file_path = root / name
+                file_path.write_bytes(content_bytes)
+                validated_files.append(file_path)
+
+            findings = []
+
+            for file_path in validated_files:
+                # Validate parsing separately so malformed configurations
+                # are not silently reported as successful empty scans.
+                parsed = scanner.parser.parse_file(
+                    file_path,
+                    relative_to=root,
+                )
+
+                if parsed.errors:
+                    return JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={
+                            "error": "INVALID_CONFIGURATION",
+                            "detail": (
+                                f"Configuration file '{file_path.name}' "
+                                "could not be parsed."
+                            ),
+                        },
+                    )
+
+                observations = scanner.scan_file(
+                    file_path,
+                    relative_to=root,
+                )
+
+                for observation in observations:
+                    normalized = normalize_config_finding(observation)
+                    findings.append(normalized.model_dump(mode="json"))
+
+            return {
+                "scan_status": "SUCCESS",
+                "files_scanned": len(validated_files),
+                "finding_count": len(findings),
+                "findings": findings,
+            }
+
+    except Exception:
+        logging.exception("Uploaded configuration scan failed.")
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": "CONFIG_SCAN_FAILED",
+                "detail": "The configuration scan could not be completed.",
+            },
+        )
+
+
+
+@router.post("/scan/code", tags=["Code Scanning"])
+def scan_uploaded_code(payload: CodeScanRequest, http_request: Request):
+    """
+    Safely scans uploaded source files for cryptographic misuse.
+    Source code is analyzed in memory and is never executed.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = UPLOAD_SCAN_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (upload scan). Please try again in {retry_after} seconds.",
+            },
+        )
+    from app.scanners.crypto_misuse.scanner import (
+        CryptoMisuseScanner,
+        EXTENSION_TO_LANGUAGE,
+    )
+    from app.scanners.crypto_misuse.evidence import is_binary_content
+    from app.services.finding_normalizer import (
+        normalize_crypto_misuse_finding,
+    )
+
+    MAX_FILE_BYTES = 1_048_576
+    MAX_TOTAL_BYTES = 5 * 1_048_576
+
+    try:
+        total_bytes = 0
+        seen_names = set()
+        validated_files = []
+
+        # Validate every upload before scanning any file.
+        for uploaded_file in payload.files:
+            name = uploaded_file.name
+
+            if (
+                name in ("", ".", "..")
+                or "/" in name
+                or "\\" in name
+                or "\x00" in name
+                or Path(name).name != name
+            ):
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "error": "INVALID_FILENAME",
+                        "detail": "A filename is invalid.",
+                    },
+                )
+
+            normalized_name = name.casefold()
+            if normalized_name in seen_names:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "error": "DUPLICATE_FILENAME",
+                        "detail": "Duplicate filenames are not allowed.",
+                    },
+                )
+            seen_names.add(normalized_name)
+
+            extension = Path(name).suffix.lower()
+            language = EXTENSION_TO_LANGUAGE.get(extension)
+
+            if not language:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "error": "UNSUPPORTED_FILE_TYPE",
+                        "detail": "One or more files have unsupported source extensions.",
+                    },
+                )
+
+            # Encode content before checking whether it is binary.
+            try:
+                content_bytes = uploaded_file.content.encode("utf-8")
+            except UnicodeEncodeError:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "error": "INVALID_FILE_ENCODING",
+                        "detail": "Files must contain valid UTF-8 text.",
+                    },
+                )
+
+            # Reject binary-like content before scanning.
+            if is_binary_content(content_bytes):
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "error": "INVALID_FILE_CONTENT",
+                        "detail": "Binary or null-byte content is not accepted.",
+                    },
+                )
+
+            file_size = len(content_bytes)
+
+            if file_size > MAX_FILE_BYTES:
+                return JSONResponse(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    content={
+                        "error": "FILE_TOO_LARGE",
+                        "detail": "Each source file must be at most 1 MiB.",
+                    },
+                )
+
+            total_bytes += file_size
+            if total_bytes > MAX_TOTAL_BYTES:
+                return JSONResponse(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    content={
+                        "error": "UPLOAD_TOO_LARGE",
+                        "detail": "The combined upload must be at most 5 MiB.",
+                    },
+                )
+
+            validated_files.append((name, language, uploaded_file.content))
+
+        scanner = CryptoMisuseScanner(
+            max_file_size_bytes=MAX_FILE_BYTES
+        )
+
+        findings = []
+
+        for name, language, content in validated_files:
+            result = scanner.scan_source(
+                code=content,
+                language=language,
+                filename=name,
+            )
+
+            for finding in result.findings:
+                normalized = normalize_crypto_misuse_finding(finding)
+                findings.append(normalized.model_dump(mode="json"))
+
+        return {
+            "scan_status": "SUCCESS",
+            "files_scanned": len(validated_files),
+            "finding_count": len(findings),
+            "findings": findings,
+        }
+
+    except Exception:
+        logging.exception("Uploaded source-code scan failed.")
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": "CODE_SCAN_FAILED",
+                "detail": "The source-code scan could not be completed.",
+            },
+        )
+
+
+
+@router.post("/scan/cert", tags=["Certificate Scanning"])
+def scan_uploaded_certificate(payload: CertificateScanRequest, http_request: Request):
+    """
+    Safely parses an uploaded PEM certificate without contacting external systems.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = UPLOAD_SCAN_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (upload scan). Please try again in {retry_after} seconds.",
+            },
+        )
+    from app.scanners.certificate_parser import parse_pem_certificate
+    from app.scanners.crypto_misuse.evidence import is_binary_content
+
+    MAX_FILE_BYTES = 1_048_576
+
+    try:
+        name = payload.name
+
+        if (
+            name in ("", ".", "..")
+            or "/" in name
+            or "\\" in name
+            or "\x00" in name
+            or Path(name).name != name
+        ):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "error": "INVALID_FILENAME",
+                    "detail": "The certificate filename is invalid.",
+                },
+            )
+
+        if Path(name).suffix.lower() not in (".pem", ".crt", ".cer"):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "error": "UNSUPPORTED_FILE_TYPE",
+                    "detail": "Upload a PEM certificate with a .pem, .crt, or .cer extension.",
+                },
+            )
+
+        # Encode the uploaded certificate before binary-content validation.
+        try:
+            certificate_bytes = payload.content.encode("utf-8")
+        except UnicodeEncodeError:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "error": "INVALID_FILE_ENCODING",
+                    "detail": "The certificate must contain valid UTF-8 text.",
+                },
+            )
+
+        # Reject binary-like content.
+        if is_binary_content(certificate_bytes):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "error": "INVALID_FILE_CONTENT",
+                    "detail": "Binary or null-byte content is not accepted.",
+                },
+            )
+
+        # Enforce the maximum certificate size.
+        if len(certificate_bytes) > MAX_FILE_BYTES:
+            return JSONResponse(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                content={
+                    "error": "FILE_TOO_LARGE",
+                    "detail": "The certificate file must be at most 1 MiB.",
+                },
+            )
+
+        # Check PEM certificate delimiters.
+        if (
+            "-----BEGIN CERTIFICATE-----" not in payload.content
+            or "-----END CERTIFICATE-----" not in payload.content
+        ):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "error": "INVALID_CERTIFICATE",
+                    "detail": "The uploaded content is not a valid PEM certificate.",
+                },
+            )
+
+        # Parse the certificate without contacting external systems.
+        try:
+            certificate = parse_pem_certificate(certificate_bytes)
+        except Exception:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "error": "INVALID_CERTIFICATE",
+                    "detail": "The uploaded PEM certificate could not be parsed.",
+                },
+            )
+
+        return {
+            "scan_status": "SUCCESS",
+            "source": "UPLOADED_CERTIFICATE",
+            "source_file": name,
+            "evidence_status": "OBSERVED",
+            "certificate": certificate,
+        }
+
+    except Exception:
+        logging.exception("Uploaded certificate scan failed.")
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": "CERTIFICATE_SCAN_FAILED",
+                "detail": "The certificate scan could not be completed.",
+            },
+        )
+
+
+# ============================================================================
+# Task 10: AI-Powered Quantum Readiness Intelligence Endpoints
+# AI FOR REASONING. CODE FOR CORRECTNESS.
+# ============================================================================
+
+@router.get("/ai/status", response_model=AIStatusResponse, tags=["AI Readiness Intelligence"])
+def get_ai_status(http_request: Request):
+    """Returns the current operational status of the AI intelligence layer."""
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+            },
+        )
+    return DEFAULT_AI_SERVICE.get_status()
+
+
+@router.get("/ai/budget", tags=["AI Readiness Intelligence"])
+def get_ai_budget(http_request: Request):
+    """Returns the current daily AI usage budget and consumption metrics."""
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+            },
+        )
+    return AI_BUDGET_TRACKER.get_status()
+
+
+@router.post(
+    "/ai/explain/finding",
+    response_model=AIExplanationResult[FindingExplanationResponse],
+    tags=["AI Readiness Intelligence"],
+)
+async def explain_finding_endpoint(payload: FindingExplanationRequest, http_request: Request):
+    """
+    Generates an AI-powered contextual explanation for an individual scanner finding.
+    Grounded strictly in verified evidence; preserves NOT_OBSERVABLE != VULNERABLE.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+            },
+        )
+    return await DEFAULT_AI_SERVICE.explain_finding(payload)
+
+
+@router.post(
+    "/ai/explain/banking-risk",
+    response_model=AIExplanationResult[BankingRiskExplanationResponse],
+    tags=["AI Readiness Intelligence"],
+)
+async def explain_banking_risk_endpoint(payload: BankingRiskExplanationRequest, http_request: Request):
+    """
+    Explains the deterministic factors behind a banking system's risk score and upgrade queue placement.
+    Never recalculates or modifies the deterministic score or priority ranking.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+            },
+        )
+    return await DEFAULT_AI_SERVICE.explain_banking_risk(payload)
+
+
+@router.post(
+    "/ai/advisory/migration",
+    response_model=AIExplanationResult[MigrationAdvisoryResponse],
+    tags=["AI Readiness Intelligence"],
+)
+async def advise_migration_endpoint(payload: MigrationAdvisoryRequest, http_request: Request):
+    """
+    AI migration advisor providing architectural guidance, operational considerations,
+    and phased migration milestones based on deterministic upgrade plan data.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+            },
+        )
+    return await DEFAULT_AI_SERVICE.advise_migration(payload)
+
+
+@router.post(
+    "/ai/explain/report",
+    response_model=AIExplanationResult[ReportExplanationResponse],
+    tags=["AI Readiness Intelligence"],
+)
+async def explain_report_endpoint(payload: ReportExplanationRequest, http_request: Request):
+    """
+    Generates executive and technical narrative summaries for a banking assessment report.
+    Content is strictly marked as advisory and informational.
+    """
+    client_ip = get_client_ip(http_request)
+    allowed, retry_after = AI_RATE_LIMITER.is_allowed(client_ip)
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "error": "RATE_LIMIT_EXCEEDED",
+                "detail": f"Rate limit exceeded (AI intelligence). Please try again in {retry_after} seconds.",
+            },
+        )
+    from app.models.profiles import get_synthetic_profile_by_id
+    from app.services.report_service import build_complete_json_report
+
+    profile = get_synthetic_profile_by_id(payload.system_id)
+    if not profile:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "error": "PROFILE_NOT_FOUND",
+                "detail": f"Banking system '{payload.system_id}' not found.",
+            },
+        )
+
+    rep = build_complete_json_report(payload.system_id)
+    report_context = rep.model_dump()
+
+    return await DEFAULT_AI_SERVICE.explain_report(payload, report_context=report_context)
