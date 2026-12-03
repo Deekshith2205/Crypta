@@ -1,5 +1,7 @@
 # QuantumShield Direct Backend Dependencies
-# Source declarations and bounded version constraints for pip-compile (Task B8 + Phase 5)
+# Source declarations and bounded version constraints for cross-platform locking (Task B8 + Phase 5)
+# Recompile cross-platform lockfile (Windows, Linux, macOS) with:
+#   uv pip compile --universal --python-version 3.13 --generate-hashes --no-strip-extras backend/requirements.in -o backend/requirements.lock
 
 fastapi>=0.110.0,<0.136.0
 uvicorn[standard]>=0.28.0,<1.0.0

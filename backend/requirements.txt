@@ -5,8 +5,9 @@
 # Install directly from the lockfile:
 #   python -m pip install --require-hashes -r backend/requirements.lock
 #
-# To recompile after editing requirements.in:
-#   python -m piptools compile backend/requirements.in --generate-hashes -o backend/requirements.lock
+# To recompile deterministically across Windows, Linux, and macOS after editing requirements.in:
+#   uv pip compile --universal --python-version 3.13 --generate-hashes --no-strip-extras backend/requirements.in -o backend/requirements.lock
+# Note: single-platform `pip-compile` on Windows omits Linux-only dependencies (e.g., uvloop) required by Linux CI.
 
 fastapi>=0.110.0,<0.136.0
 uvicorn[standard]>=0.28.0,<1.0.0
