@@ -171,3 +171,46 @@ kex_algorithms diffie-hellman-group1-sha1,diffie-hellman-group14-sha256;
     assert any("diffie-hellman-group1-sha1" in val.lower() for val in obs_values), (
         f"Expected diffie-hellman-group1-sha1 in detected observations, got: {obs_values}"
     )
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "ECDHE-P256",
+        "ECDHE-RSA-AES256-GCM-SHA384",
+        "ECDHE-ECDSA-AES128-GCM-SHA256",
+        "ECDH",
+        "ECDH-P256",
+        "ecdh-sha2-nistp384",
+    ],
+)
+def test_parse_dh_parameter_excludes_ecdh_and_ecdhe(variant: str):
+    """
+    Task A1.1: ECDH and ECDHE algorithms/suites must NOT be misclassified as finite-field DH.
+    """
+    assert parse_dh_parameter is not None, "parse_dh_parameter must be implemented in crypto_catalog.py"
+    assert parse_dh_parameter(variant) is None, (
+        f"Expected parse_dh_parameter({variant!r}) to return None, got {parse_dh_parameter(variant)!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "ECDHE-P256",
+        "ECDHE-RSA-AES256-GCM-SHA384",
+        "ECDHE-ECDSA-AES128-GCM-SHA256",
+        "ECDH-P256",
+        "ecdh-sha2-nistp384",
+    ],
+)
+def test_get_algorithm_profile_identifies_ecdh_and_ecdhe_as_ecc(variant: str):
+    """
+    Task A1.1: get_algorithm_profile() must identify ECDH/ECDHE algorithms as ECC, not Diffie-Hellman.
+    """
+    profile = get_algorithm_profile(variant)
+    assert profile is not None, f"Expected a valid ECC profile for {variant!r}, got None"
+    assert profile.get("family") == "ECC", (
+        f"Expected family 'ECC' for {variant!r}, got {profile.get('family')!r}"
+    )
+    assert profile.get("family") != "Diffie-Hellman"

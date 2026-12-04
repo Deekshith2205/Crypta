@@ -356,6 +356,10 @@ def parse_dh_parameter(val_or_name: Optional[str]) -> Optional[Dict[str, Any]]:
     clean_u = clean.upper()
 
     # Fast validation: is this a Diffie-Hellman indicator?
+    # Exclude elliptic-curve Diffie-Hellman (ECDH / ECDHE) before checking for DHE.
+    if re.search(r"(?:^|[^A-Z0-9])ECDHE?(?:$|[^A-Z0-9])", clean_u):
+        return None
+
     is_dh = False
     if any(k in clean_u for k in ("DIFFIE", "DHE", "FFDHE", "DHPARAM", "DH_PARAM", "SSL_DHPARAM")):
         is_dh = True
@@ -492,6 +496,10 @@ def get_algorithm_profile(algo_name: Optional[str]) -> Optional[Dict[str, Any]]:
         return ALGORITHM_CATALOG.get("ML-DSA")
     if any(k in clean for k in ["SLH-DSA", "SPHINCS"]):
         return ALGORITHM_CATALOG.get("SLH-DSA")
+
+    # Elliptic-Curve Diffie-Hellman (checked before symmetric/hash substrings in compound suites)
+    if re.search(r"(?:^|[^A-Z0-9])ECDHE?(?:$|[^A-Z0-9])", clean):
+        return ALGORITHM_CATALOG.get("ECDHE")
 
     # Quantum-resistant symmetric ciphers & hashes
     if any(k in clean for k in ["AES-256", "AES256"]):
