@@ -320,6 +320,17 @@ ALGORITHM_CATALOG: Dict[str, Dict[str, Any]] = {
         ),
         "target_standard": PQC_STANDARDS["ML_KEM"]["standard"],
     },
+    "Hybrid ML-KEM": {
+        "family": "Hybrid ML-KEM",
+        "category": "key_exchange",
+        "threat_vector": QuantumThreatVector.POST_QUANTUM.value,
+        "shor_vulnerable": False,
+        "grover_vulnerable": False,
+        "vulnerability_explanation": (
+            "Hybrid post-quantum key exchange combining NIST FIPS 203 (ML-KEM) with classical ECDHE."
+        ),
+        "target_standard": PQC_STANDARDS["ML_KEM"]["standard"],
+    },
     "ML-DSA": {
         "family": "ML-DSA",
         "category": "public_key",
@@ -345,6 +356,16 @@ ALGORITHM_CATALOG: Dict[str, Dict[str, Any]] = {
 }
 
 
+_HYBRID_ML_KEM_PATTERN = re.compile(
+    r"(?:^|[^A-Z0-9])"
+    r"(?:"
+    r"(?:X25519|X448|SECP256R1|SECP384R1|SECP521R1|P[-_]?256|P[-_]?384|P[-_]?521|ECDHE?)[-_/+ ]*ML[-_]?KEM(?:[-_]?(?:512|768|1024))?"
+    r"|ML[-_]?KEM(?:[-_]?(?:512|768|1024))?[-_+ /]+(?:X25519|X448|SECP256R1|SECP384R1|SECP521R1|P[-_]?256|P[-_]?384|P[-_]?521|ECDHE?)"
+    r")"
+    r"(?:$|[^A-Z0-9])"
+)
+
+
 def parse_dh_parameter(val_or_name: Optional[str]) -> Optional[Dict[str, Any]]:
     """Identifies and parses Diffie-Hellman parameters, groups, and key exchange algorithms.
     Accurately extracts canonical family ('Diffie-Hellman'), key size, role ('Key Establishment'),
@@ -356,7 +377,9 @@ def parse_dh_parameter(val_or_name: Optional[str]) -> Optional[Dict[str, Any]]:
     clean_u = clean.upper()
 
     # Fast validation: is this a Diffie-Hellman indicator?
-    # Exclude elliptic-curve Diffie-Hellman (ECDH / ECDHE) before checking for DHE.
+    # Exclude hybrid ML-KEM schemes and elliptic-curve Diffie-Hellman (ECDH / ECDHE) before checking for DHE.
+    if _HYBRID_ML_KEM_PATTERN.search(clean_u):
+        return None
     if re.search(r"(?:^|[^A-Z0-9])ECDHE?(?:$|[^A-Z0-9])", clean_u):
         return None
 
@@ -489,7 +512,9 @@ def get_algorithm_profile(algo_name: Optional[str]) -> Optional[Dict[str, Any]]:
     if "DES" in clean and not any(k in clean for k in ["ED25519", "ED448", "EDDSA", "ECDSA", "ML-DSA", "SLH-DSA"]):
         return ALGORITHM_CATALOG.get("DES")
 
-    # Post-quantum primitives
+    # Post-quantum primitives (check hybrid ML-KEM schemes before pure ML-KEM and classical fallbacks)
+    if _HYBRID_ML_KEM_PATTERN.search(clean):
+        return ALGORITHM_CATALOG.get("Hybrid ML-KEM")
     if any(k in clean for k in ["ML-KEM", "KYBER"]):
         return ALGORITHM_CATALOG.get("ML-KEM")
     if any(k in clean for k in ["ML-DSA", "DILITHIUM"]):
@@ -655,7 +680,7 @@ def classify_risk_domain(
         return "CLASSICAL"
 
     # Quantum threat / PQC indicators
-    if re.search(
+    if _HYBRID_ML_KEM_PATTERN.search(combined) or re.search(
         r'\b(?:SHOR|GROVER|SNDL|PQC|QUANTUM|ML-KEM|ML-DSA|SLH-DSA|KYBER|DILITHIUM|SPHINCS|RSA|ECDH|ECDSA|DIFFIE|X25519|AES-?128|AES-?256|CHACHA20?)\b',
         combined,
     ):
