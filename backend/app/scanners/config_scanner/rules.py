@@ -19,7 +19,11 @@ from app.scanners.config_scanner.models import (
     EvidenceStatus,
 )
 from app.scanners.config_scanner.parsers import ParsedEntry
-from app.security.crypto_catalog import parse_dh_parameter
+from app.security.crypto_catalog import (
+    get_algorithm_profile,
+    is_known_algorithm,
+    parse_dh_parameter,
+)
 
 
 # Secret key terms to detect and redact with boundary protection
@@ -143,6 +147,10 @@ class ConfigRuleEngine:
         # 6. Certificates & Asymmetric Keys
         cert_obs = self._evaluate_certificates(entry)
         observations.extend(cert_obs)
+
+        # 6b. SSH HostKey algorithms & paths
+        ssh_hostkey_obs = self._evaluate_ssh_host_keys(entry)
+        observations.extend(ssh_hostkey_obs)
 
         # 7. Certificate Validation / Insecure modes
         val_obs = self._evaluate_certificate_validation(entry)
@@ -359,12 +367,31 @@ class ConfigRuleEngine:
 
         return obs_list
 
+    def _is_ssh_host_key_entry(self, entry: ParsedEntry) -> bool:
+        """Return True if the configuration entry configures SSH host-key algorithms or paths."""
+        raw_key_base = re.sub(r"\[\d+\]$", "", (entry.raw_key or entry.path.split(".")[-1]).lower())
+        return raw_key_base in (
+            "hostkeyalgorithms",
+            "host_key_algorithms",
+            "hostkey_algorithms",
+            "host_key_algorithm",
+            "hostkey_algorithm",
+            "hostkey",
+            "host_key",
+            "hostkeys",
+            "host_keys",
+            "host_key_file",
+            "hostkey_file",
+        )
+
     def _evaluate_key_exchange(self, entry: ParsedEntry) -> List[ConfigObservation]:
         """
         Detect explicit key exchange mechanisms.
         HARD INVARIANT: Do NOT infer TLS 1.3 key exchange merely from TLS 1.3 version.
         """
         obs_list: List[ConfigObservation] = []
+        if self._is_ssh_host_key_entry(entry):
+            return obs_list
         path_lower = entry.path.lower()
         raw_key_lower = (entry.raw_key or "").lower()
 
@@ -500,6 +527,8 @@ class ConfigRuleEngine:
     def _evaluate_certificates(self, entry: ParsedEntry) -> List[ConfigObservation]:
         """Detect certificate paths, key sizes, and certificate algorithms."""
         obs_list: List[ConfigObservation] = []
+        if self._is_ssh_host_key_entry(entry):
+            return obs_list
         path_lower = entry.path.lower()
         key_lower = (entry.raw_key or entry.path.split(".")[-1]).lower()
 
@@ -582,6 +611,91 @@ class ConfigRuleEngine:
                     metadata={"signature_algorithm": val_str}
                 )
             )
+
+        return obs_list
+
+    def _evaluate_ssh_host_keys(self, entry: ParsedEntry) -> List[ConfigObservation]:
+        """Detect SSH HostKey algorithms and file paths backed by the canonical crypto catalog."""
+        obs_list: List[ConfigObservation] = []
+        if not self._is_ssh_host_key_entry(entry):
+            return obs_list
+        # Skip indexed scalar duplicates (e.g. host_key_algorithms[0]); parent list preserves line & agility.
+        if re.search(r"\[\d+\]$", entry.path):
+            return obs_list
+
+        raw_key_base = (entry.raw_key or entry.path.split(".")[-1]).lower()
+        values = self._normalize_values(entry.value)
+        agility = self._assess_agility(entry, values)
+
+        for val in values:
+            val_str = str(val).strip()
+            if not val_str:
+                continue
+
+            # OpenSSH HostKey <file_path> directives: preserve path without fabricating algo/key size.
+            is_path_key = raw_key_base in ("hostkey", "host_key", "hostkeys", "host_keys", "host_key_file", "hostkey_file")
+            if is_path_key and (
+                "/" in val_str
+                or "\\" in val_str
+                or val_str.lower().endswith((".key", ".pem", ".pub"))
+            ):
+                obs_list.append(
+                    ConfigObservation(
+                        file=self.source_file,
+                        line=entry.line,
+                        path=entry.path,
+                        value=val_str,
+                        role=CryptoRole.KEY_STORAGE,
+                        algorithm=None,
+                        evidence_status=EvidenceStatus.OBSERVED,
+                        confidence="HIGH",
+                        description=f"Configured SSH host key file path: {val_str}",
+                        crypto_agility=CryptoAgility.NOT_OBSERVABLE,
+                        metadata={"protocol": "SSH", "ssh_host_key_path": val_str},
+                    )
+                )
+                continue
+
+            tokens = [t.strip() for t in re.split(r"[,\s]+", val_str) if t.strip()]
+            token_agility = (
+                CryptoAgility.CONFIGURABLE
+                if (not entry.is_list and len(tokens) > 1)
+                else agility
+            )
+
+            for token in tokens:
+                if re.fullmatch(r"\$\{[A-Za-z0-9_\-]+\}", token):
+                    continue
+                if not is_known_algorithm(token):
+                    continue
+                profile = get_algorithm_profile(token)
+                if not profile or profile.get("category") != "public_key":
+                    continue
+
+                meta: Dict[str, Any] = {
+                    "protocol": "SSH",
+                    "ssh_host_key": True,
+                    "algorithm_family": profile.get("family"),
+                }
+                if PQC_ALGORITHM_PATTERN.fullmatch(token):
+                    meta["pqc_algorithm"] = token.upper()
+                    meta["is_pqc"] = True
+
+                obs_list.append(
+                    ConfigObservation(
+                        file=self.source_file,
+                        line=entry.line,
+                        path=entry.path,
+                        value=token,
+                        role=CryptoRole.DIGITAL_SIGNATURE,
+                        algorithm=token,
+                        evidence_status=EvidenceStatus.OBSERVED,
+                        confidence="HIGH",
+                        description=f"Configured SSH host key algorithm: {token}",
+                        crypto_agility=token_agility,
+                        metadata=meta,
+                    )
+                )
 
         return obs_list
 
@@ -773,6 +887,8 @@ class ConfigRuleEngine:
     def _evaluate_pqc_algorithms(self, entry: ParsedEntry) -> List[ConfigObservation]:
         """Detect Post-Quantum Cryptography algorithms (ML-KEM, ML-DSA, SLH-DSA)."""
         obs_list: List[ConfigObservation] = []
+        if self._is_ssh_host_key_entry(entry):
+            return obs_list
         values = self._normalize_values(entry.value)
         agility = self._assess_agility(entry, values)
 
