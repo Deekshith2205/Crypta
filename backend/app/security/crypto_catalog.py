@@ -98,6 +98,18 @@ ALGORITHM_CATALOG: Dict[str, Dict[str, Any]] = {
         ),
         "target_standard": PQC_STANDARDS["ML_DSA"]["standard"],
     },
+    "DSA": {
+        "family": "DSA",
+        "category": "public_key",
+        "threat_vector": QuantumThreatVector.SHOR.value,
+        "shor_vulnerable": True,
+        "grover_vulnerable": False,
+        "vulnerability_explanation": (
+            "Digital Signature Algorithm (DSA / DSS) relies on the finite-field Discrete Logarithm Problem, "
+            "which is solved in polynomial time by Shor's algorithm on a CRQC."
+        ),
+        "target_standard": PQC_STANDARDS["ML_DSA"]["standard"],
+    },
     "Diffie-Hellman": {
         "family": "Diffie-Hellman",
         "category": "key_exchange",
@@ -365,6 +377,12 @@ _HYBRID_ML_KEM_PATTERN = re.compile(
     r"(?:$|[^A-Z0-9])"
 )
 
+_DSA_PATTERN = re.compile(
+    r"(?:^|[^A-Z0-9](?<!ML-)(?<!SLH-))"
+    r"(?:DSA|SSH[-_]?DSS|(?:SHA(?:224|256|384|512))?WITHDSA(?:ENCRYPTION)?)"
+    r"(?:$|[^A-Z0-9])"
+)
+
 
 def parse_dh_parameter(val_or_name: Optional[str]) -> Optional[Dict[str, Any]]:
     """Identifies and parses Diffie-Hellman parameters, groups, and key exchange algorithms.
@@ -526,6 +544,22 @@ def get_algorithm_profile(algo_name: Optional[str]) -> Optional[Dict[str, Any]]:
     if re.search(r"(?:^|[^A-Z0-9])ECDHE?(?:$|[^A-Z0-9])", clean):
         return ALGORITHM_CATALOG.get("ECDHE")
 
+    # Shor-vulnerable asymmetric public-key and key-exchange algorithms
+    # Checked before symmetric/hash substrings so compound signatures & suites (e.g. SHA256withRSA,
+    # ecdsa-with-SHA256, TLS_RSA_WITH_AES_256_GCM_SHA384) resolve to their asymmetric primitive.
+    if any(k in clean for k in ["RSA", "OAEP", "PKCS1", "PKCS#1", "PSS"]):
+        return ALGORITHM_CATALOG.get("RSA")
+    if "ECDHE" in clean or "X25519" in clean:
+        return ALGORITHM_CATALOG.get("ECDHE")
+    if any(k in clean for k in ["ECDSA", "ECC", "SECP", "PRIME256"]):
+        return ALGORITHM_CATALOG.get("ECC")
+    if any(k in clean for k in ["ED25519", "ED448", "EDDSA"]):
+        return ALGORITHM_CATALOG.get("EdDSA")
+    if _DSA_PATTERN.search(clean):
+        return ALGORITHM_CATALOG.get("DSA")
+    if any(k in clean for k in ["DIFFIE", "DHE"]) or ("DH" in clean and "ECDH" not in clean):
+        return ALGORITHM_CATALOG.get("Diffie-Hellman")
+
     # Quantum-resistant symmetric ciphers & hashes
     if any(k in clean for k in ["AES-256", "AES256"]):
         return ALGORITHM_CATALOG.get("AES-256")
@@ -541,18 +575,6 @@ def get_algorithm_profile(algo_name: Optional[str]) -> Optional[Dict[str, Any]]:
     # Grover-vulnerable symmetric ciphers
     if any(k in clean for k in ["AES-128", "AES128", "AES-192", "AES192"]):
         return ALGORITHM_CATALOG.get("AES-128")
-
-    # Shor-vulnerable asymmetric public-key and key-exchange algorithms
-    if any(k in clean for k in ["RSA", "OAEP", "PKCS1", "PKCS#1", "PSS"]):
-        return ALGORITHM_CATALOG.get("RSA")
-    if "ECDHE" in clean or "X25519" in clean:
-        return ALGORITHM_CATALOG.get("ECDHE")
-    if any(k in clean for k in ["ECDSA", "ECC", "SECP", "PRIME256"]):
-        return ALGORITHM_CATALOG.get("ECC")
-    if any(k in clean for k in ["ED25519", "ED448", "EDDSA"]):
-        return ALGORITHM_CATALOG.get("EdDSA")
-    if any(k in clean for k in ["DIFFIE", "DHE"]) or ("DH" in clean and "ECDH" not in clean):
-        return ALGORITHM_CATALOG.get("Diffie-Hellman")
 
     return None
 
@@ -680,7 +702,7 @@ def classify_risk_domain(
         return "CLASSICAL"
 
     # Quantum threat / PQC indicators
-    if _HYBRID_ML_KEM_PATTERN.search(combined) or re.search(
+    if _HYBRID_ML_KEM_PATTERN.search(combined) or _DSA_PATTERN.search(combined) or re.search(
         r'\b(?:SHOR|GROVER|SNDL|PQC|QUANTUM|ML-KEM|ML-DSA|SLH-DSA|KYBER|DILITHIUM|SPHINCS|RSA|ECDH|ECDSA|DIFFIE|X25519|AES-?128|AES-?256|CHACHA20?)\b',
         combined,
     ):
