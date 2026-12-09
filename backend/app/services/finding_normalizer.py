@@ -8,7 +8,9 @@ from typing import List, Dict, Any, Optional
 from app.models.findings import NormalizedFinding
 from app.models.banking import BankingAsset, EvidenceItem
 from app.security.crypto_catalog import (
+    QuantumThreatVector,
     classify_risk_domain,
+    get_algorithm_profile,
     parse_dh_parameter,
     is_known_algorithm,
     resolve_quantum_migration_recommendation,
@@ -83,11 +85,29 @@ def normalize_tls_finding(finding: Any, system_id: Optional[str] = None) -> Norm
             category=str(cat) if cat else None,
             default=default_risk,
         )
+        algo_profile = get_algorithm_profile(val)
+        is_weak_rsa = bool(
+            algo_profile
+            and algo_profile.get("family") == "RSA"
+            and algo_profile.get("key_size") is not None
+            and algo_profile["key_size"] < 2048
+        )
+        is_classical_broken = is_weak_rsa or bool(
+            algo_profile and algo_profile.get("threat_vector") == QuantumThreatVector.CLASSICAL_BROKEN.value
+        ) or bool(
+            threat and "CLASSICAL_BROKEN" in str(threat).upper()
+        )
+        if is_weak_rsa:
+            risk = "CLASSICAL"
+            sev = "CRITICAL"
         msg = getattr(finding, "security_impact", getattr(finding, "reason", getattr(finding, "message", title)))
         raw_rec = getattr(finding, "recommendation", None)
-        if raw_rec and raw_rec != "Upgrade to post-quantum cryptographic standards.":
+        if raw_rec and raw_rec not in (
+            "Upgrade to post-quantum cryptographic standards.",
+            "Maintain classical cryptographic standards.",
+        ):
             rec = raw_rec
-        elif risk == "QUANTUM":
+        elif risk == "QUANTUM" or is_classical_broken:
             rec = resolve_quantum_migration_recommendation(role=role, control=title, algorithm=val)
         else:
             rec = "Maintain classical cryptographic standards."
@@ -258,14 +278,29 @@ def normalize_config_finding(finding: Any, system_id: Optional[str] = None) -> N
                 category=str(cat),
                 default="CLASSICAL",
             )
-            msg = getattr(finding, "description", getattr(finding, "message", f"{title}: {val}"))
-            raw_rec = getattr(finding, "recommendation", None)
-            if raw_rec and raw_rec != "Review and align configuration with banking standards.":
-                rec = raw_rec
-            elif risk == "QUANTUM":
+            algo_profile = get_algorithm_profile(str(algo_candidate))
+            key_bits = (
+                algo_profile.get("key_size")
+                if algo_profile and algo_profile.get("family") == "RSA"
+                else None
+            )
+            if key_bits is not None:
+                sev = "CRITICAL" if key_bits < 2048 else "HIGH"
+            if key_bits is not None and key_bits < 2048:
+                msg = (
+                    f"{title}: Legacy RSA key modulus ({key_bits} bits) fails classical minimum standards "
+                    "and is vulnerable to Shor's algorithm."
+                )
                 rec = resolve_quantum_migration_recommendation(role=role, control=title, algorithm=str(algo_candidate))
             else:
-                rec = "Review and align configuration with banking standards."
+                msg = getattr(finding, "description", getattr(finding, "message", f"{title}: {val}"))
+                raw_rec = getattr(finding, "recommendation", None)
+                if raw_rec and raw_rec != "Review and align configuration with banking standards.":
+                    rec = raw_rec
+                elif risk == "QUANTUM":
+                    rec = resolve_quantum_migration_recommendation(role=role, control=title, algorithm=str(algo_candidate))
+                else:
+                    rec = "Review and align configuration with banking standards."
 
     # Invariant: If not observable, not vulnerable
     if ev.upper() == "NOT_OBSERVABLE":
@@ -330,7 +365,21 @@ def normalize_profile_evidence_item(item: EvidenceItem, system_id: Optional[str]
             rec = "Verify algorithm specifications and evaluate cryptographic security margin."
         else:
             risk = classify_risk_domain(algorithm=item.value, title=item.control, default="CLASSICAL")
-            if risk == "QUANTUM":
+            algo_profile = get_algorithm_profile(item.value)
+            if algo_profile and algo_profile.get("family") == "RSA" and algo_profile.get("key_size") is not None:
+                key_bits = algo_profile["key_size"]
+                if key_bits < 2048:
+                    sev = "CRITICAL"
+                    msg = (
+                        f"{item.control} operates with legacy RSA modulus ({item.value}, {key_bits} bits), "
+                        "which is classically broken and vulnerable to Shor's algorithm."
+                    )
+                    rec = resolve_quantum_migration_recommendation(role=item.control, control=item.control, algorithm=item.value)
+                else:
+                    sev = "HIGH"
+                    msg = f"{item.control} operates with classical asymmetric algorithm ({item.value}) vulnerable to Shor's algorithm."
+                    rec = resolve_quantum_migration_recommendation(role=item.control, control=item.control, algorithm=item.value)
+            elif risk == "QUANTUM":
                 if any(pqc in val_upper for pqc in ["ML-KEM", "ML-DSA", "X25519MLKEM", "AES-256", "CHACHA20", "SHA-384", "SHA-512"]):
                     sev = "INFORMATIONAL"
                     msg = f"{item.control} verified using quantum-resilient primitive ({item.value})."

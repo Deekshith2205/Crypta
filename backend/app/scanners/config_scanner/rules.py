@@ -83,7 +83,12 @@ CURVE_PATTERN = re.compile(
 
 # RSA Key sizes
 RSA_KEY_SIZE_PATTERN = re.compile(
-    r"\b(1024|2048|3072|4096)\b"
+    r"\b(512|1024|2048|3072|4096)\b"
+)
+
+_NON_RSA_KEY_FAMILY_PATTERN = re.compile(
+    r"(?:^|[._\-\[\]/])(?:ecdsa|ecc|ec|ed25519|ed448|eddsa|dsa|ecdhe?|dh|x25519|x448|ml[-_]?dsa|ml[-_]?kem|slh[-_]?dsa|dilithium|kyber|sphincs|aes|chacha20?|hmac|3des|des)(?:$|[._\-\[\]/])",
+    re.IGNORECASE,
 )
 
 # Insecure verification triggers
@@ -578,6 +583,10 @@ class ConfigRuleEngine:
             size_match = RSA_KEY_SIZE_PATTERN.search(val_str)
             if size_match:
                 key_size = int(size_match.group(1))
+                is_explicit_non_rsa = bool(_NON_RSA_KEY_FAMILY_PATTERN.search(path_lower)) and not bool(
+                    re.search(r"(?:^|[._\-\[\]/])rsa(?:$|[._\-\[\]/])", path_lower)
+                )
+                inferred_algo = None if is_explicit_non_rsa else f"RSA-{key_size}"
                 obs_list.append(
                     ConfigObservation(
                         file=self.source_file,
@@ -585,7 +594,7 @@ class ConfigRuleEngine:
                         path=entry.path,
                         value=key_size,
                         role=CryptoRole.CERTIFICATE_AUTHENTICATION,
-                        algorithm=f"RSA-{key_size}",
+                        algorithm=inferred_algo,
                         evidence_status=EvidenceStatus.OBSERVED,
                         confidence="HIGH",
                         description=f"Configured key size: {key_size} bits",

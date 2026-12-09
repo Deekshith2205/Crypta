@@ -73,8 +73,8 @@ def evaluate_quantum_risk(
 
     if pk_mech:
         if pk_mech.algorithm_family == "RSA":
-            key_size = pk_mech.key_size or 2048
-            if key_size < 2048:
+            key_size = pk_mech.key_size
+            if key_size is not None and key_size < 2048:
                 cert_readiness = 20
                 cert_status = "CRITICAL"
                 cert_threat = "Classically Deprecated & Shor's Algorithm Vulnerable"
@@ -107,12 +107,18 @@ def evaluate_quantum_risk(
                 cert_readiness = 60
                 cert_status = "HIGH RISK"
                 cert_threat = "Shor's Algorithm (Polynomial Integer Factorization)"
+                cert_title = (
+                    f"RSA Public Key Certificate ({key_size} bits) Vulnerable to Shor's Algorithm"
+                    if key_size is not None
+                    else "RSA Public Key Certificate (Key Size Not Observable) Vulnerable to Shor's Algorithm"
+                )
+                cert_finding_val = f"RSA-{key_size}" if key_size is not None else pk_mech.value
                 findings.append(
                     QuantumFinding(
                         id="FND-CERT-02",
-                        title=f"RSA Public Key Certificate ({key_size} bits) Vulnerable to Shor's Algorithm",
+                        title=cert_title,
                         role="Certificate Public Key",
-                        value=f"RSA-{key_size}",
+                        value=cert_finding_val,
                         source=pk_mech.source,
                         evidence="OBSERVED",
                         component=pk_mech.component,
@@ -800,11 +806,30 @@ def evaluate_quantum_risk(
     # -------------------------------------------------------------
     # 10. OBSERVABILITY SCOPE (What QuantumShield Can Observe)
     # -------------------------------------------------------------
+    cert_key_size_missing = bool(pk_mech and pk_mech.key_size is None)
+    cert_obs_scope = (
+        f"Certificate Public Key Algorithm ({cert_val})"
+        if cert_key_size_missing
+        else f"Certificate Public Key Algorithm & Key Size ({cert_val})"
+    )
+    not_obs_externally = [
+        "TLS 1.3 KeyShare group if unavailable from standard client socket APIs",
+        "Server private keys and seed generation entropy",
+        "Internal database at-rest encryption and Key Management Service (KMS) policies",
+        "Application-level cryptographic tokens, JWT signing secrets, and password hashes",
+        "Backend microservice-to-microservice mutual TLS (mTLS) configurations",
+        "Internal VPN and corporate network cryptographic configurations",
+    ]
+    if cert_key_size_missing:
+        not_obs_externally.insert(
+            1, "Certificate public key modulus size (not observable from certificate metadata)"
+        )
+
     observability_scope = ObservabilityScope(
         observed_externally=[
             f"TLS Protocol Version ({protocol})",
             f"Negotiated Cipher Suite ({tls_info.get('negotiated_cipher', 'Unknown')})",
-            f"Certificate Public Key Algorithm & Key Size ({cert_val})",
+            cert_obs_scope,
             f"Certificate Signature Algorithm ({sig_algo})",
             f"Certificate Validity Period & Expiry ({certificate_info.get('days_remaining', 0)} days remaining)",
             f"Certificate Subject & Issuer DN ({certificate_info.get('issuer_cn', 'Standard CA')})",
@@ -815,14 +840,7 @@ def evaluate_quantum_risk(
             "TLS 1.2 Key Exchange algorithm prefix when explicitly negotiated in cipher suite name",
             "Symmetric encryption mode (GCM/CBC) derived from standardized cipher suite definition",
         ],
-        not_externally_observable=[
-            "TLS 1.3 KeyShare group if unavailable from standard client socket APIs",
-            "Server private keys and seed generation entropy",
-            "Internal database at-rest encryption and Key Management Service (KMS) policies",
-            "Application-level cryptographic tokens, JWT signing secrets, and password hashes",
-            "Backend microservice-to-microservice mutual TLS (mTLS) configurations",
-            "Internal VPN and corporate network cryptographic configurations",
-        ],
+        not_externally_observable=not_obs_externally,
     )
 
     # Sort findings by priority score descending

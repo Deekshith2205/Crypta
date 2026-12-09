@@ -383,6 +383,61 @@ _DSA_PATTERN = re.compile(
     r"(?:$|[^A-Z0-9])"
 )
 
+_RSA_PATTERN = re.compile(
+    r"(?:^|[^A-Z0-9]|WITH)RSA(?:$|[^A-Z0-9]|ENCRYPTION|ES|SSA)"
+    r"|(?:^|[^A-Z0-9])(?:OAEP|PSS)(?:$|[^A-Z0-9])"
+    r"|(?:^|[^A-Z0-9])PKCS#?1(?:$|[^0-9])"
+)
+
+_RSA_MODULUS_PATTERN = re.compile(
+    r"(?:^|[^A-Z0-9])RSA[-_ ]?(512|768|1024|1536|2048|3072|4096|8192)(?:$|[^0-9])"
+    r"|(?:^|[^A-Z0-9])(512|768|1024|1536|2048|3072|4096|8192)[-_ ]?BIT[-_ ]?RSA(?:$|[^A-Z0-9])"
+    r"|RSA(?:PUBLICKEY|KEY|\s+KEY)?[^A-Z0-9\r\n]*\([^)]*?\b(512|768|1024|1536|2048|3072|4096|8192)\s*BITS?\b"
+)
+
+
+def parse_rsa_parameter(val_or_name: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Identifies RSA primitives and extracts explicit modulus sizes without conflating hash digests."""
+    if not val_or_name or not isinstance(val_or_name, str):
+        return None
+    clean_u = val_or_name.strip().upper()
+    if not clean_u or not _RSA_PATTERN.search(clean_u):
+        return None
+
+    m = _RSA_MODULUS_PATTERN.search(clean_u)
+    key_size: Optional[int] = None
+    if m:
+        digits = next((g for g in m.groups() if g is not None), None)
+        if digits:
+            key_size = int(digits)
+
+    if key_size is None:
+        return None
+
+    is_weak = key_size < 2048
+    base = ALGORITHM_CATALOG["RSA"]
+    return {
+        "family": "RSA",
+        "category": "public_key",
+        "key_size": key_size,
+        "is_weak": is_weak,
+        "severity": "CRITICAL" if is_weak else "HIGH",
+        "threat_vector": (
+            QuantumThreatVector.CLASSICAL_BROKEN.value
+            if is_weak
+            else QuantumThreatVector.SHOR.value
+        ),
+        "shor_vulnerable": True,
+        "grover_vulnerable": False,
+        "vulnerability_explanation": (
+            f"RSA-{key_size} falls below the 2048-bit classical minimum (NIST SP 800-131A Rev 2) "
+            "and is also completely broken by Shor's algorithm on a CRQC."
+            if is_weak
+            else base["vulnerability_explanation"]
+        ),
+        "target_standard": base["target_standard"],
+    }
+
 
 def parse_dh_parameter(val_or_name: Optional[str]) -> Optional[Dict[str, Any]]:
     """Identifies and parses Diffie-Hellman parameters, groups, and key exchange algorithms.
@@ -547,7 +602,10 @@ def get_algorithm_profile(algo_name: Optional[str]) -> Optional[Dict[str, Any]]:
     # Shor-vulnerable asymmetric public-key and key-exchange algorithms
     # Checked before symmetric/hash substrings so compound signatures & suites (e.g. SHA256withRSA,
     # ecdsa-with-SHA256, TLS_RSA_WITH_AES_256_GCM_SHA384) resolve to their asymmetric primitive.
-    if any(k in clean for k in ["RSA", "OAEP", "PKCS1", "PKCS#1", "PSS"]):
+    if _RSA_PATTERN.search(clean):
+        rsa_profile = parse_rsa_parameter(clean)
+        if rsa_profile is not None:
+            return rsa_profile
         return ALGORITHM_CATALOG.get("RSA")
     if "ECDHE" in clean or "X25519" in clean:
         return ALGORITHM_CATALOG.get("ECDHE")
